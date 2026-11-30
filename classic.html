@@ -2536,7 +2536,7 @@ const QA_AMO_AUDITORS = new Set([
   'Nguyen Son Hai',
 ]);
 
-const APP_REV = '2026.11.30-r237';
+const APP_REV = '2026.12.01-r237-i1';
 // Màu mặc định Chart.js đọc được trên CẢ dark lẫn light (mặc định #666 quá tối trên dark)
 if (window.Chart) {
   Chart.defaults.color = '#8B949E';
@@ -10068,7 +10068,11 @@ const MOSR_STATIONS = /\b(SGN|HAN|DAD|PQC|VCA|VTE|CXR|HPH|DLI|ICN)\b/;
 const mosrBaseGroup = t => { const s=String(t||'').trim().toUpperCase(); const m=s.match(MOSR_STATIONS); return m?m[1]:s; };
 // Giải mã trước rồi mới bỏ thẻ (HTML encode 2 lần); có report nhúng ảnh base64 tới 1 triệu ký tự nên cắt 1500.
 const mosrEnt = t => t.replace(/&amp;/g,'&').replace(/&nbsp;/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'");
-const mosrPlain = t => mosrEnt(mosrEnt(String(t||''))).replace(/<(style|script)[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim().slice(0,1500);
+// [r237-i1] Sau khi bỏ thẻ còn lại entity có tên của chữ Việt (&atilde; &acirc; &ocirc;… vd MOSR-0478, 0540): giải mã bằng
+// <textarea> (không chạy script, thẻ đã bỏ hết ở bước trước). Cắt 6000 trước khi giải mã để không đưa chuỗi base64 dài vào DOM.
+const _mosrTa = document.createElement('textarea');
+const mosrDecode = t => { if(t.indexOf('&')<0) return t; _mosrTa.innerHTML=t.replace(/</g,'&lt;'); return _mosrTa.value; };
+const mosrPlain = t => mosrDecode(mosrEnt(mosrEnt(String(t||''))).replace(/<(style|script)[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]*>/g,' ').slice(0,6000)).replace(/\s+/g,' ').trim().slice(0,1500);
 let mosrLoaded=false, mosrRows=[], mosrTax={dept:[],occ:[]};
 // [r229] MOSR charts by level (Eric 14/11/2026, "MOSR Chart.docx" + Taxonomy Safety AMO 29/09/2026). DEPARTMENT RESPONSIBLE and
 // OCCURRENCE CATEGORY are trees in dwanalytics_lists (list_item_parent_id; the root item has a null name). Probe 14/11:
