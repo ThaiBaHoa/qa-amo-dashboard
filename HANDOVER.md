@@ -5,6 +5,18 @@
 
 ---
 
+## ⏳ r237 — MOSR charts + MOSR report theo yêu cầu Eric 30/11/2026 (EricThai) — ĐÃ BUILD, CHƯA KIỂM TRÊN MÀN HÌNH, CHƯA COMMIT
+
+- **Yêu cầu (Eric 30/11, nguyên văn trong phiên):** MOSR charts 3 điểm, MOSR report 5 điểm.
+- **Probe 30/11 (console trang live, chỉ đọc):** ORC nằm ở hai list của `dwanalytics_report_classification_field`: `ORC - Occurrence Reached Criticality` (`1 - VERY LOW` … `4 - HIGH`) và `AMO - ORC (Occurrence Reach Criticality)` (`VERY LOW` … `HIGH`). MOSR 2026: 234 report (205 Closed, 29 Open); 143 có ORC ở list cũ, 90 ở list AMO, 1 không có. Sau khi gộp: VERY LOW 117, LOW 93, MEDIUM 22, HIGH 1.
+- **Logic (`classic.html` `loadMosr`):** `MOSR_CLS` thêm list AMO; `mosrOrcWord` bỏ tiền tố số; thêm 2 truy vấn `AMO - HAZARD LOG` (summary + ô `HAZARD SOURCE`), dòng MOSR có `hazard_log = [{id, number}]` khi ô đó ghi rõ số MOSR.
+- **MOSR charts:** bỏ bộ lọc từng khối (`mosrStageBar`, `MOSR_STAGE_DIMS`, `bmosrclr`, CSS `.mosr-fbar`, `.mosr-pair`); khối Reporting base đổi tên **Reporting workplace**, là khối 4 sau Occurrence category.
+- **MOSR report:** ô MOSR là donut Open / Closed (`mosrStatusTile`, bấm chú thích để lọc); ô Not classified mở `showMosrNoCls` (hạn phân loại = raised + 3 ngày, `M.mosrUnclassified`); ô Hazards tách with Hazard Log / no Hazard Log (`M.mosrHazardSplit`, `statPair`); ô **KPI MOSR · Overdue** và **KPI MOSR · On-going** (`M.mosrKpiSoon`: Open, còn 0 đến 3 ngày tới target date); danh sách KPI có cột Target date và Days overdue, bỏ ORC và Days open; cột Hazard? hiện link Hazard Log hoặc nhãn No Hazard Log.
+- **Số đối chiếu từ Galileo 30/11 (MOSR submitted 2026):** Overdue 14, On-going 2 (MOSR-0558, MOSR-0561), Not classified 10 (9 quá raised + 3 ngày), Hazard? = Yes 33.
+- **⚠️ Hazard Log:** 29 Hazard Log, chỉ 5 số MOSR được ghi trong `HAZARD SOURCE` (0014, 0015, 0018, 0020, 0061) và không số nào thuộc 33 MOSR có Hazard? = Yes của 2026 ⇒ hiện tại cả 33 hiện No Hazard Log. Galileo không có bảng linked report (123 entity set, không tên nào chứa link / relat). **Eric trả lời 30/11:** liên kết nằm ở tab **Evaluation › Linked Reports** của MOSR trên Coruson (vd MOSR-0561 → AMO-HAZARD LOG-23, summary "Follow VJC AMO-HIRA-20"). **01/12 Galileo chạy lại (1 dòng 3,5 s):** tìm thấy liên kết ở `dwanalytics_report_fact_other_reports` (`linked_to_key` = `report_key` của report đích; key bản cũ nằm ở `dwanalytics_report_fact_historical_other_reports`). `loadMosr` đã nối theo bảng này (HAZARD SOURCE giữ làm nguồn phụ), build lại, kiểm trên preview local với dữ liệu thật: MOSR 2026 = 234 (29 Open / 205 Closed), Not classified 10 (9 quá hạn), Hazards 19 có / 14 chưa có Hazard Log (MOSR-0561 → HAZARD LOG-23 đúng như Coruson), Overdue 14, On-going 3, ORC 117/93/22/1, `M.consistency` OK. **Còn lại: sửa header `QA_AMO_Dashboard.md` lên r237 rồi commit + push.** Ticket Ideagen về Galileo chậm đã gửi 22:40 ICT 30/11, mới có trả lời tự động, chưa có số ticket.
+- **Giới hạn:** Galileo không có ngày phân loại (chỉ có ở tab History trên Coruson) nên MOSR phân loại trễ rồi mới có category không nằm trong danh sách Not classified.
+- **Đã chạy:** `node build.mjs` (lint metrics-only OK, BODY + UI SYNTAX OK), `make-index.mjs`. **Chưa làm:** xem bản local với dữ liệu thật (cần đăng nhập ở `127.0.0.1:5520/index.html?relay=…&auth=1`), `M.consistency()`, nền tối, điện thoại, LED; `QA_AMO_Dashboard.md` (obsidian-mind) chưa lên r237; User guide đã sửa, sổ tay Word chỉ sửa câu về khối 4.
+
 ## ⏳ Yêu cầu MQAD 18/11, đợt 2 — ĐÃ PROBE, chưa viết spec, chưa code (21/11/2026, máy nhà)
 
 - **Kết quả probe đầy đủ:** vault `MQA dashboard website/Dot2_MOR_RCA_Contributing_Probe.md` (bảng, truy vấn đã chạy). Probe qua console `classic.html` trên trang live (admin), chỉ đọc.

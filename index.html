@@ -850,7 +850,6 @@ body.rail .acct-t{display:none}
 .rk-btn{width:100%;text-align:left}
 .mosr-leg-b{display:flex;align-items:center;gap:var(--s2);min-width:0;width:100%;text-align:left;padding:3px 4px}
 button.rk-total{padding:2px 6px}
-.mosr-fbar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 var(--s3)}
 .mosr-cols{display:flex;align-items:stretch;gap:var(--s2);height:280px;padding-top:var(--s2)}
 .mosr-col{flex:1 1 0;min-width:0;position:relative;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;text-align:center;padding-bottom:58px}
 .mosr-col>.num{flex:none}
@@ -874,8 +873,6 @@ button.rk-total{padding:2px 6px}
 .mosr-stage .mosr-bar,.mosr-stage .bar-fill{background:var(--stage,var(--data-1))}
 .mosr-stage>.card,.mosr-stage-row>.card{min-width:0}
 .mosr-stage-row{display:grid;gap:var(--s4);grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}
-.mosr-pair{display:grid;gap:var(--s4);grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));margin-block:var(--s4)}
-.mosr-pair>.mosr-stage{margin:0}
 .mosr-flow>.mosr-grp{margin-bottom:var(--s4)}
 /* r232: ranked lists of a level 2 (mosrRank / mosrRankGroups). One hue, the stage colour; names and figures keep the text tokens.
    A panel per level 1; inside, name + count + share on one line, the bar under it. */
@@ -2727,15 +2724,35 @@ const M = {
   /* KPI MOSR (r232, Eric 18/11/2026 — replaces the ORC time limits of r224): open MOSR more than M.MOSR_KPI_DAYS days after
      their raised date (submitted date when Coruson holds no raised date). from = that date, due = from + limit,
      age = days from `from` to today, over = age − limit. */
-  mosrKpiLate(rows){
+  mosrKpiOpen(rows){
     const today = M.isoToday(), limit = M.MOSR_KPI_DAYS;
     return (rows || []).filter(r => r.report_status === 'Open' && (r.raised_date || r.submitted_date)).map(r => {
       const from = String(r.raised_date || r.submitted_date).slice(0, 10), age = M.daysBetween(from, today);
-      return { r, from, limit, age, over: age - limit, due: new Date(Date.parse(from) + limit * 864e5).toISOString().slice(0, 10) };
-    }).filter(x => x.age > x.limit);
+      return { r, from, limit, age, over: age - limit, left: limit - age, due: new Date(Date.parse(from) + limit * 864e5).toISOString().slice(0, 10) };
+    });
   },
+  mosrKpiLate: rows => M.mosrKpiOpen(rows).filter(x => x.age > x.limit),
+  /* r237 (Eric 30/11/2026): KPI MOSR · On-going — open MOSR not yet overdue whose target date (raised + 15 days) is at
+     most M.MOSR_KPI_SOON_DAYS days away (left = days to the target date, 0 = due today) */
+  MOSR_KPI_SOON_DAYS: 3,
+  mosrKpiSoon: rows => M.mosrKpiOpen(rows).filter(x => x.left >= 0 && x.left <= M.MOSR_KPI_SOON_DAYS),
   /* r235 (MQAD 18/11/2026): MOSR that record a hazard — HAZARD? = Yes on Coruson */
   mosrHazards: rows => (rows || []).filter(r => (r.hazard || []).some(h => String(h).trim().toLowerCase() === 'yes')),
+  /* r237 (Eric 30/11/2026): the hazards split by Hazard Log — withLog = an AMO - HAZARD LOG names the MOSR number in its
+     HAZARD SOURCE (classic loadMosr → hazard_log), noLog = HAZARD? = Yes and no Hazard Log names it */
+  mosrHazardSplit(rows){ const hz = M.mosrHazards(rows), withLog = hz.filter(r => (r.hazard_log || []).length);
+    return { all: hz, withLog, noLog: hz.filter(r => !(r.hazard_log || []).length) }; },
+  /* r237 (Eric 30/11/2026): a MOSR is to get its OCCURRENCE CATEGORY within M.MOSR_CLASSIFY_DAYS days of its raised date
+     (submitted date when Coruson holds no raised date). The MOSR without one: due = that date + limit, over = days past due
+     (> 0 = overdue). Galileo holds no date of classification, so a MOSR classified late is not counted here. */
+  MOSR_CLASSIFY_DAYS: 3,
+  mosrUnclassified(rows){
+    const today = M.isoToday(), limit = M.MOSR_CLASSIFY_DAYS;
+    return (rows || []).filter(r => !(r.occ_raw || []).length).map(r => {
+      const d = r.raised_date || r.submitted_date, from = d ? String(d).slice(0, 10) : null;
+      return { r, from, due: from ? new Date(Date.parse(from) + limit * 864e5).toISOString().slice(0, 10) : null, over: from ? M.daysBetween(from, today) - limit : null };
+    });
+  },
   /* r235 (MQAD 18/11/2026): open findings by form, beside the audit plan on Overview and in the All forms picker.
      One entry per form group; every report of `rows` falls in exactly one (the groups add up to M.summary(rows)).
      r235-i3 (Eric 19/11/2026, anh Ngoc's rule): two kinds of overdue, never added together —
@@ -2800,11 +2817,13 @@ const M = {
     const lv2 = {}; Object.keys(c2).forEach(a => { lv2[a] = sorted(c2[a]); });
     return { lv1: sorted(c1), lv2, only1, none, total: (rows || []).length, parents: tax.filter(t => t.sub.length).map(t => t.k) };
   },
-  /* MOSR by ORC level, in the order of the Coruson list; none = no ORC recorded */
+  /* MOSR by ORC level, in the order of the Coruson list; none = no ORC recorded.
+     r237: the values are the words only (classic mosrOrcWord), so the order is written out; any other value comes last */
+  MOSR_ORC_ORDER: ['VERY LOW', 'LOW', 'MEDIUM', 'HIGH'],
   mosrOrc(rows){
-    const c = {}; let none = 0;
+    const c = {}; let none = 0; const at = k => { const i = M.MOSR_ORC_ORDER.indexOf(k); return i < 0 ? 99 : i; };
     (rows || []).forEach(r => { if(!(r.orc || []).length){ none++; return; } r.orc.forEach(v => { c[v] = (c[v] || 0) + 1; }); });
-    return { list: Object.keys(c).sort().map(k => ({ k, n: c[k] })), none };
+    return { list: Object.keys(c).sort((a, b) => at(a) - at(b) || a.localeCompare(b)).map(k => ({ k, n: c[k] })), none };
   },
   /* hazards per matrix cell for one rating ('init' | 'cur'); none = rating missing or not a matrix code */
   riskMatrix(list, which){
@@ -3016,7 +3035,15 @@ M.consistency = function(){
   if(A.mosr().loaded){ const t = M.isoToday();
     say('Safety › KPI MOSR (open past raised + 15 days) vs recount', M.mosrKpiLate(A.mosr().rows).length,
       A.mosr().rows.filter(r => { const d = r.raised_date || r.submitted_date; if(r.report_status !== 'Open' || !d) return false;
-        return (Date.parse(t) - Date.parse(String(d).slice(0, 10))) / 864e5 > 15; }).length); }
+        return (Date.parse(t) - Date.parse(String(d).slice(0, 10))) / 864e5 > 15; }).length);
+    /* r237: On-going against a recount with the limits written out; the hazard split and the unclassified list against the register */
+    say('Safety › KPI MOSR on-going (open, 12 to 15 days after raised) vs recount', M.mosrKpiSoon(A.mosr().rows).length,
+      A.mosr().rows.filter(r => { const d = r.raised_date || r.submitted_date; if(r.report_status !== 'Open' || !d) return false;
+        const n = Math.round((Date.parse(t) - Date.parse(String(d).slice(0, 10))) / 864e5); return n >= 12 && n <= 15; }).length);
+    const hs = M.mosrHazardSplit(A.mosr().rows);
+    say('Safety › MOSR hazards with + without Hazard Log vs hazards', hs.withLog.length + hs.noLog.length, M.mosrHazards(A.mosr().rows).length);
+    say('Safety › MOSR not classified list vs register column', M.mosrUnclassified(A.mosr().rows).length, A.mosr().rows.filter(r => !r.occ_raw.length).length);
+    say('Safety › MOSR ORC values outside VERY LOW / LOW / MEDIUM / HIGH', M.mosrOrc(A.mosr().rows).list.filter(x => !M.MOSR_ORC_ORDER.includes(x.k)).length, 0); }
   if(A.mosr().loaded && A.safety().loaded && A.safety().data){ const sp = M.mosrSplit(A.mosr().rows), st = M.msagTotals(A.safety().data);
     say('Safety › MOSR report MSAG-owned (all time) vs OSR/MOSR status total', sp.msag.open + sp.msag.closed, st.mosrT);
     say('Safety › MOSR report MSAG-owned open (all time) vs OSR/MOSR status open', sp.msag.open, st.mosrO); }
@@ -5206,6 +5233,38 @@ function scrFormDetail(titles){
 const mosrOccText = r => (r.occ_lv || []).map(p => p[1] ? p[0]+' › '+p[1] : p[0]);
 const mosrHazard = (r, v) => (r.hazard || []).some(h => String(h).trim().toLowerCase() === v);
 const mosrCell = v => { const t = Array.isArray(v) ? v.join(', ') : v; return t ? esc(t) : '—'; };
+/* r237 (Eric 30/11/2026): Hazard? = Yes carries the Hazard Log that names the MOSR (classic loadMosr → hazard_log);
+   a Yes without one is flagged. The link opens the Hazard Log on Coruson. */
+const mosrHlNo = n => String(n || '').replace(/^VJC AMO-/, '');
+function mosrHazardCell(r){
+  const L = r.hazard_log || [], v = '<span class="t-small">'+mosrCell(r.hazard)+'</span>';
+  if(!L.length && !mosrHazard(r, 'yes')) return v;
+  return '<span style="display:grid;gap:4px;justify-items:start">'+v
+    + (L.length ? L.map(h => { const u = corusonUrl('report', h.id);
+        return u ? '<a class="link-b od-nowrap" style="padding:0" href="'+u+'" target="_blank" rel="noopener" title="Open this Hazard Log in Coruson">'+esc(mosrHlNo(h.number))+' <span aria-hidden="true">↗</span></a>' : '<span class="t-small od-nowrap">'+esc(mosrHlNo(h.number))+'</span>'; }).join('')
+      : '<span class="cat c1 od-nowrap" title="Hazard? = Yes, but no AMO - HAZARD LOG names this MOSR number in its HAZARD SOURCE">No Hazard Log</span>')+'</span>';
+}
+const MOSR_HZ_TEST = { yes: r => mosrHazard(r, 'yes'), no: r => mosrHazard(r, 'no'),
+  log: r => mosrHazard(r, 'yes') && (r.hazard_log || []).length > 0, nolog: r => mosrHazard(r, 'yes') && !(r.hazard_log || []).length };
+/* r237: Total / Open / Closed in one tile — a donut with the total in the middle; a legend row filters the register */
+function mosrStatusTile(s){
+  const R = 30, C = 2 * Math.PI * R, parts = [['Open', s.open, 'var(--accent)'], ['Closed', s.closed, 'var(--mosr-3)'], ['Other', s.total - s.open - s.closed, 'var(--text-3)']].filter(p => p[1] > 0);
+  let at = 0; const arcs = parts.map(p => { const len = p[1] / s.total * C, a = '<circle cx="40" cy="40" r="'+R+'" fill="none" stroke="'+p[2]+'" stroke-width="12" stroke-dasharray="'+len.toFixed(2)+' '+(C - len).toFixed(2)+'" stroke-dashoffset="'+(-at).toFixed(2)+'" transform="rotate(-90 40 40)"><title>'+p[0]+': '+p[1]+'</title></circle>'; at += len; return a; }).join('');
+  return '<div class="kpi" style="cursor:default"><span class="kpi-lbl">MOSR (all owners)</span>'
+    + '<span style="display:flex;align-items:center;gap:var(--s3)"><svg viewBox="0 0 80 80" width="92" height="92" style="flex:none" role="img" aria-label="'+esc('MOSR '+s.total+': '+parts.map(p => p[0]+' '+p[1]).join(', '))+'">'
+    + '<circle cx="40" cy="40" r="'+R+'" fill="none" stroke="var(--hairline)" stroke-width="12"/>'+arcs
+    + '<text x="40" y="46" text-anchor="middle" font-size="18" font-weight="700" font-family="ui-monospace,monospace" fill="var(--text)">'+s.total+'</text></svg>'
+    + '<ul class="mosr-leg od-fill">'+parts.map(p => { const row = '<i style="background:'+p[2]+'"></i><span class="t-small od-fill">'+p[0]+'</span><span class="num strong">'+p[1]+'</span><span class="t-small dim num">'+M.pct(p[1], s.total)+'%</span>';
+        return '<li>'+(p[0] === 'Other' ? row : '<button type="button" class="mosr-hit mosr-leg-b" data-act="bset" data-k="mosrSF" data-v="'+p[0]+'" title="'+p[0]+': '+p[1]+' — select to filter the register">'+row+'</button>')+'</li>'; }).join('')+'</ul></span>'
+    + '<span class="kpi-foot"><span class="kpi-note">'+esc(periodLabel())+' · status on Coruson</span></span></div>';
+}
+/* r237: one tile, two counts, each a button (act + attrs as stat) */
+function statPair(label, items, note){
+  return '<div class="kpi" style="cursor:default"><span class="kpi-lbl">'+esc(label)+'</span><span style="display:flex;gap:var(--s4);flex-wrap:wrap">'
+    + items.map(x => '<button type="button" class="mosr-hit" style="display:grid;gap:2px;justify-items:start;text-align:left" data-act="'+x.act+'"'+(x.attrs || '')+' aria-label="'+esc(x.cap+': '+x.v+'. Select for the list')+'">'
+        + '<span class="kpi-val od-nowrap"'+(x.alarm ? ' style="color:var(--accent-fg)"' : '')+'>'+x.v+'</span><span class="t-small dim">'+esc(x.cap)+'</span></button>').join('')
+    + '</span><span class="kpi-foot"><span class="kpi-note">'+esc(note)+'</span></span></div>';
+}
 function scrMosr(){
   const A = API();
   const w = lazyState('mosr', () => A.loadMosr(), () => A.mosr().loaded, 'MOSR');
@@ -5218,70 +5277,81 @@ function scrMosr(){
   const rows = scope
     .filter(r => BS.mosrSF === 'all' || r.report_status === BS.mosrSF)   /* metrics-ok: MOSR Coruson status */
     .filter(r => !occF || (r.occ_lv || []).some(p => p[0] === occF))
-    .filter(r => !BS.mosrHz || mosrHazard(r, BS.mosrHz))
+    .filter(r => !MOSR_HZ_TEST[BS.mosrHz] || MOSR_HZ_TEST[BS.mosrHz](r))
     .filter(r => !q || [r.report_number, r.short, r.summary, r.base, r.owner, r.dept.join(' '), mosrOccText(r).join(' ')].join(' ').toLowerCase().includes(q))
     .sort((a,b) => String(b.report_number).localeCompare(String(a.report_number), undefined, { numeric:true }));
-  const open = scope.filter(r => r.report_status === 'Open').length;   /* metrics-ok: MOSR Coruson status */
-  const closed = scope.filter(r => r.report_status === 'Closed').length;   /* metrics-ok: MOSR Coruson status */
-  const noClass = scope.filter(r => !r.occ_raw.length).length, late = M.mosrKpiLate(scope);
+  const noClass = M.mosrUnclassified(scope), noClassLate = noClass.filter(x => x.over > 0).length;
+  const late = M.mosrKpiLate(scope), soon = M.mosrKpiSoon(scope), hz = M.mosrHazardSplit(scope);
   const txt = (v, n) => { const t = v || ''; return t ? '<span class="t-small od-clamp-'+n+'" title="'+esc(t)+'">'+esc(t)+'</span>' : '—'; };
   return tiles([
-      stat('MOSR (all owners)', String(scope.length), periodLabel()),
-      stat('Open', String(open), 'status on Coruson', open > 0),
-      stat('Closed', String(closed), 'status on Coruson'),
-      stat('Not classified', String(noClass), 'no Occurrence Category on Coruson'),
-      stat('Hazards', String(M.mosrHazards(scope).length), 'MOSR with Hazard? = Yes on Coruson · select to list them', false, false, 'bset', ' data-k="mosrHz" data-v="yes"'),
-      stat('KPI MOSR', String(late.length), 'open more than '+M.MOSR_KPI_DAYS+' days after the raised date', late.length > 0, false, late.length ? 'bmosrorc' : null)
+      mosrStatusTile(M.mosrSplit(scope).all),
+      stat('Not classified', String(noClass.length), 'no Occurrence Category on Coruson · '+noClassLate+' past raised date + '+M.MOSR_CLASSIFY_DAYS+' days', noClassLate > 0, false, noClass.length ? 'bmosrnocls' : null),
+      statPair('Hazards', [{ v:hz.withLog.length, cap:'with Hazard Log', act:'bset', attrs:' data-k="mosrHz" data-v="log"' },
+          { v:hz.noLog.length, cap:'no Hazard Log', act:'bset', attrs:' data-k="mosrHz" data-v="nolog"', alarm:hz.noLog.length > 0 }],
+        'MOSR with Hazard? = Yes on Coruson · select a count to list them'),
+      stat('KPI MOSR · Overdue', String(late.length), 'open past the target date (raised date + '+M.MOSR_KPI_DAYS+' days)', late.length > 0, false, late.length ? 'bmosrorc' : null),
+      stat('KPI MOSR · On-going', String(soon.length), 'open, target date within '+M.MOSR_KPI_SOON_DAYS+' days', false, false, soon.length ? 'bmosrsoon' : null)
     ])
     + mosrReconcile(scope)
     + '<section class="sec">' + card('MOSR report', '',
       '<div class="od-row" style="--od-gap:12px;flex-wrap:wrap">'
       + segs('mosrSF', [['all','All'],['Open','Open'],['Closed','Closed']], BS.mosrSF)
       + sel('mosrOcc', [['','All categories']].concat(occOpts.map(o => [o, o])), occF, 'Occurrence')
-      + sel('mosrHz', [['','All'],['yes','Yes'],['no','No']], BS.mosrHz, 'Hazard') + '</div>'
+      + sel('mosrHz', [['','All'],['yes','Yes'],['log','Yes · with Hazard Log'],['nolog','Yes · no Hazard Log'],['no','No']], BS.mosrHz, 'Hazard') + '</div>'
       + '<div class="af-hira">' + plainTable('mosr', [{l:'Submitted',fit:true},{l:'Report number',fit:true},{l:'Short summary'},{l:'Report summary'},{l:'Workplace'},{l:'Report owner'},{l:'Department responsible'},{l:'ORC'},{l:'Hazard?'},{l:'Hazard type'},{l:'Occurrence category'},{l:'Status'}],
           rows.map(r => ['<span class="num">'+fdx(r.submitted_date)+'</span>',
             '<span class="row-id">'+esc(r.report_number)+extLink('report', r.report_id, r.report_number)+'</span>',
             txt(r.short, 3), txt(r.summary, 3), '<span class="t-small">'+mosrCell(r.base)+'</span>', '<span class="t-small">'+mosrCell(r.owner)+'</span>',
-            '<span class="t-small">'+mosrCell(r.dept)+'</span>', '<span class="t-small">'+mosrCell(r.orc)+'</span>', '<span class="t-small">'+mosrCell(r.hazard)+'</span>',
+            '<span class="t-small">'+mosrCell(r.dept)+'</span>', '<span class="t-small">'+mosrCell(r.orc)+'</span>', mosrHazardCell(r),
             '<span class="t-small">'+mosrCell(r.hazard_type)+'</span>', '<span class="t-small">'+mosrCell(mosrOccText(r))+'</span>',
             statusChip(r.report_status === 'Closed' ? 'Closed' : r.report_status)]), 25, 1180,   /* metrics-ok: MOSR Coruson status */
-          { sortVals: rows.map(r => [String(r.submitted_date || '').slice(0, 10), r.report_number, r.short, r.summary, r.base, r.owner, r.dept.join(', '), r.orc.join(', '), r.hazard.join(', '), r.hazard_type.join(', '), mosrOccText(r).join(', '), r.report_status]) }) + '</div>') + '</section>';
+          { sortVals: rows.map(r => [String(r.submitted_date || '').slice(0, 10), r.report_number, r.short, r.summary, r.base, r.owner, r.dept.join(', '), r.orc.join(', '), r.hazard.concat((r.hazard_log || []).map(h => h.number)).join(', '), r.hazard_type.join(', '), mosrOccText(r).join(', '), r.report_status]) }) + '</div>') + '</section>';
 }
 
 /* The list behind the 'KPI MOSR' tile (M.mosrKpiLate, r232): open MOSR of the period more than 15 days after their raised date */
-function showMosrOrc(){
-  const A = API(), list = M.mosrKpiLate(A.mosr().rows.filter(r => inPeriod(r.submitted_date))).sort((a, b) => b.over - a.over);
-  MODAL_REDRAW = null; MODAL_KEY = 'mosrorc';
-  openModal('KPI MOSR', list.length+' open MOSR past the time limit · '+periodLabel()+' · time limit: raised date + '+M.MOSR_KPI_DAYS+' days',
-    list.length ? '<div class="tbl-wrap"><table class="hx" style="min-width:0;width:100%"><thead><tr>'+['Report number','Raised','Time limit (raised + '+M.MOSR_KPI_DAYS+' d)','Report owner','ORC','Days open','Days past limit'].map(h => '<th scope="col">'+h+'</th>').join('')+'</tr></thead><tbody>'
+/* r237 (Eric 30/11/2026): Target date = raised date + 15 days; the list of the Overdue tile ends with Days overdue, the
+   list of the On-going tile (M.mosrKpiSoon) with Days to target date. No ORC, no Days open. */
+function showMosrOrc(soon){
+  const A = API(), scope = A.mosr().rows.filter(r => inPeriod(r.submitted_date));
+  const list = soon ? M.mosrKpiSoon(scope).sort((a, b) => a.left - b.left) : M.mosrKpiLate(scope).sort((a, b) => b.over - a.over);
+  MODAL_REDRAW = null; MODAL_KEY = soon ? 'mosrsoon' : 'mosrorc';
+  openModal('KPI MOSR · '+(soon ? 'On-going' : 'Overdue'), list.length+' open MOSR '+(soon ? 'with the target date within '+M.MOSR_KPI_SOON_DAYS+' days' : 'past the target date')+' · '+periodLabel()+' · target date: raised date + '+M.MOSR_KPI_DAYS+' days',
+    list.length ? '<div class="tbl-wrap"><table class="hx" style="min-width:0;width:100%"><thead><tr>'+['Report number','Raised','Target date','Report owner', soon ? 'Days to target date' : 'Days overdue'].map(h => '<th scope="col">'+h+'</th>').join('')+'</tr></thead><tbody>'
         + list.map(x => '<tr style="cursor:default"><td class="hx-c od-nowrap"><span class="row-id">'+esc(x.r.report_number)+extLink('report', x.r.report_id, x.r.report_number)+'</span></td>'
           + '<td class="hx-c od-nowrap">'+esc(fdx(x.from))+(x.r.raised_date ? '' : '<br><span class="t-small dim">submitted date</span>')+'</td><td class="hx-c od-nowrap">'+esc(fdx(x.due))+'</td>'
           + '<td class="hx-mid" style="white-space:normal">'+esc(x.r.owner || '—')+'</td>'
-          + '<td class="hx-c">'+((x.r.orc || []).length ? esc(x.r.orc.join(', ')) : missingData('Not assessed'))+'</td><td class="hx-c">'+x.age+'</td><td class="hx-c"><b>'+x.over+'</b></td></tr>').join('')
+          + '<td class="hx-c"><b>'+(soon ? x.left : x.over)+'</b></td></tr>').join('')
         + '</tbody></table></div>'
-      : '<p class="t-sub dim">No open MOSR past its time limit for the current filters.</p>');
+      : '<p class="t-sub dim">No open MOSR '+(soon ? 'within '+M.MOSR_KPI_SOON_DAYS+' days of' : 'past')+' its target date for the current filters.</p>');
   $('#betaModal .beta-modal-panel').classList.add('wide');
 }
-/* r234 (Eric 18/11/2026): MOSR charts — every stage has its own filters, and every mark opens the MOSR behind it.
-   A stage filters on the classifications it does not draw (MOSR_STAGE_DIMS); the filter values live in BS under
-   mf_<stage>_<dim>. mosrStageRows = the reports a stage draws; showMosrList recounts from the same rows, so the list
-   always holds exactly the reports of the mark. */
+/* r237 (Eric 30/11/2026): the list behind 'Not classified' (M.mosrUnclassified) — OCCURRENCE CATEGORY is due within 3 days
+   of the raised date; a MOSR past that date is flagged */
+function showMosrNoCls(){
+  const A = API(), list = M.mosrUnclassified(A.mosr().rows.filter(r => inPeriod(r.submitted_date))).sort((a, b) => (b.over ?? -1e9) - (a.over ?? -1e9));
+  const late = list.filter(x => x.over > 0).length;
+  MODAL_REDRAW = null; MODAL_KEY = 'mosrnocls';
+  openModal('MOSR not classified', list.length+' MOSR without Occurrence Category · '+late+' past the classification due date · '+periodLabel()+' · due date: raised date + '+M.MOSR_CLASSIFY_DAYS+' days',
+    (late ? '<p class="t-small" style="margin:0 0 var(--s3)"><span class="cat c3">Warning</span> '+late+' MOSR '+(late === 1 ? 'has' : 'have')+' no Occurrence Category more than '+M.MOSR_CLASSIFY_DAYS+' days after the raised date.</p>' : '')
+    + (list.length ? '<div class="tbl-wrap"><table class="hx" style="min-width:0;width:100%"><thead><tr>'+['Report number','Raised','Classification due date','Report owner','Status','Days overdue'].map(h => '<th scope="col">'+h+'</th>').join('')+'</tr></thead><tbody>'
+        + list.map(x => '<tr style="cursor:default"><td class="hx-c od-nowrap"><span class="row-id">'+esc(x.r.report_number)+extLink('report', x.r.report_id, x.r.report_number)+'</span></td>'
+          + '<td class="hx-c od-nowrap">'+(x.from ? esc(fdx(x.from))+(x.r.raised_date ? '' : '<br><span class="t-small dim">submitted date</span>') : '—')+'</td><td class="hx-c od-nowrap">'+(x.due ? esc(fdx(x.due)) : '—')+'</td>'
+          + '<td class="hx-mid" style="white-space:normal">'+esc(x.r.owner || '—')+'</td>'
+          + '<td class="hx-c">'+statusChip(x.r.report_status === 'Closed' ? 'Closed' : x.r.report_status)+'</td>'   /* metrics-ok: MOSR Coruson status */
+          + '<td class="hx-c">'+(x.over > 0 ? missingData(x.over+(x.over === 1 ? ' day' : ' days')) : '<span class="dim">—</span>')+'</td></tr>').join('')
+        + '</tbody></table></div>'
+        + '<p class="t-small dim" style="margin:var(--s3) 0 0">Galileo holds no date of classification (it is on the History tab of the report on Coruson), so a MOSR classified after its due date is not in this list.</p>'
+      : '<p class="t-sub dim">Every MOSR of the current filters has an Occurrence Category.</p>'));
+  $('#betaModal .beta-modal-panel').classList.add('wide');
+}
+/* r234 (Eric 18/11/2026): MOSR charts — every mark opens the MOSR behind it; showMosrList recounts from the rows the
+   charts draw (mosrBaseRows), so the list always holds exactly the reports of the mark.
+   r237 (Eric 30/11/2026): the filters of each stage (Status, Hazard, the other classifications) are removed; every stage
+   draws the MOSR of the period and quarter. */
 const MOSR_NONE = { dept:['Department responsible', r => !(r.dept_lv || []).length], orc:['ORC', r => !(r.orc || []).length], occ:['Occurrence category', r => !(r.occ_lv || []).length] };
-const MOSR_STAGE_DIMS = { dept:['st','hz','orc','occ','base'], orc:['st','hz','area','occ','base'], base:['st','hz','area','orc','occ'], occ:['st','hz','area','orc','base'] };
-const MOSR_DIM_LABEL = { st:'Status', hz:'Hazard', area:'Area', orc:'ORC', occ:'Occurrence', base:'Workplace' };
-const MOSR_TEST = {
-  st:   (r, v) => r.report_status === v,   /* metrics-ok: MOSR Coruson status */
-  hz:   (r, v) => mosrHazard(r, v),
-  area: (r, v) => (r.dept_lv || []).some(p => p[0] === v),
-  orc:  (r, v) => (r.orc || []).includes(v),
-  occ:  (r, v) => (r.occ_lv || []).some(p => p[0] === v),
-  base: (r, v) => [].concat(r.base_group || []).includes(v) };
-const mfKey = (s, d) => 'mf_'+s+'_'+d;
+const MOSR_STAGES = ['dept', 'orc', 'occ', 'base'];
 const mosrBaseRows = () => API().mosr().rows.filter(r => inPeriod(r.submitted_date) && mosrQuarterOk(r.submitted_date));
-const mosrStageRows = (s, all) => MOSR_STAGE_DIMS[s].reduce((rs, d) => { const v = BS[mfKey(s, d)]; return v ? rs.filter(r => MOSR_TEST[d](r, v)) : rs; }, all);
-const mosrStageFilterText = s => MOSR_STAGE_DIMS[s].filter(d => BS[mfKey(s, d)]).map(d => MOSR_DIM_LABEL[d]+': '+(d === 'hz' ? (BS[mfKey(s, d)] === 'yes' ? 'Yes' : 'No') : BS[mfKey(s, d)])).join(' · ');
-const MOSR_BASE_MAX = 9;   /* columns of the Reporting base chart; the smallest fold into "Other" */
+const MOSR_BASE_MAX = 9;   /* columns of the Reporting workplace chart; the smallest fold into "Other" */
 /* the reports behind one mark: s = stage, d = what the mark counts, a / b = its value(s) */
 function mosrPick(rows, s, d, a, b){
   if(d === 'none') return rows.filter(MOSR_NONE[s][1]);
@@ -5293,21 +5363,20 @@ function mosrPick(rows, s, d, a, b){
   return [];
 }
 function showMosrList(ds){
-  const s = ds.s, d = ds.d, a = ds.a || '', b = ds.b || ''; if(!MOSR_STAGE_DIMS[s]) return;
-  const list = mosrPick(mosrStageRows(s, mosrBaseRows()), s, d, a, b)
+  const s = ds.s, d = ds.d, a = ds.a || '', b = ds.b || ''; if(!MOSR_STAGES.includes(s)) return;
+  const list = mosrPick(mosrBaseRows(), s, d, a, b)
     .sort((x, y) => String(y.report_number).localeCompare(String(x.report_number), undefined, { numeric:true }));
   const what = d === 'none' ? 'MOSR without '+MOSR_NONE[s][0] : d === 'baseother' ? 'MOSR · other workplaces' : 'MOSR · '+(b ? a+' › '+b : a);
-  const ft = mosrStageFilterText(s);
   MODAL_REDRAW = null; MODAL_KEY = 'mosrlist:'+[s, d, a, b].join('|');
   const txt = v => '<td class="hx-mid" style="white-space:normal">'+(v ? esc(v) : '—')+'</td>';
-  openModal(what, list.length+' report'+(list.length === 1 ? '' : 's')+' · '+periodLabel()+(BS.mosrQ ? ' · Q'+BS.mosrQ : '')+(ft ? ' · '+ft : ''),
+  openModal(what, list.length+' report'+(list.length === 1 ? '' : 's')+' · '+periodLabel()+(BS.mosrQ ? ' · Q'+BS.mosrQ : ''),
     list.length ? '<div class="tbl-wrap"><table class="hx" style="min-width:980px;width:100%"><thead><tr>'+['Report number','Submitted','Short summary','Workplace','Report owner','Department responsible','ORC','Occurrence category','Status'].map(h => '<th scope="col">'+h+'</th>').join('')+'</tr></thead><tbody>'
         + list.map(r => '<tr style="cursor:default"><td class="hx-c od-nowrap"><span class="row-id">'+esc(r.report_number)+extLink('report', r.report_id, r.report_number)+'</span></td>'
           + '<td class="hx-c od-nowrap">'+esc(fdx(r.submitted_date))+'</td>'+txt(r.short)+txt([].concat(r.base || []).join(', '))+txt(r.owner)
           + txt((r.dept || []).join(', '))+txt((r.orc || []).join(', '))+txt(mosrOccText(r).join(', '))
           + '<td class="hx-c">'+statusChip(r.report_status === 'Closed' ? 'Closed' : r.report_status)+'</td></tr>').join('')   /* metrics-ok: MOSR Coruson status */
         + '</tbody></table></div>'
-      : '<p class="t-sub dim">No MOSR for this value with the current filters.</p>');
+      : '<p class="t-sub dim">No MOSR for this value in the current period.</p>');
   $('#betaModal .beta-modal-panel').classList.add('wide');
 }
 /* r224: the register (every owner, period filter) against Safety › OSR/MOSR status (MSAG-owned, all time), from the same rows */
@@ -5350,7 +5419,7 @@ function mosrColumns(items, hit){
       + '<span class="mosr-bar" style="height:'+Math.max(1, x.n/max*78).toFixed(1)+'%"></span><span class="mosr-lbl t-small">'+esc(x.k)+'</span>'+(h ? '</button>' : '</div>'); }).join('') + '</div>';
 }
 /* colour follows the value, not its rank: a filter must not repaint the survivors (slots = value → colour 1…5) */
-const MOSR_ORC_SLOT = { '1 - VERY LOW':3, '2 - LOW':1, '3 - MEDIUM':4, '4 - HIGH':2 };
+const MOSR_ORC_SLOT = { 'VERY LOW':3, 'LOW':1, 'MEDIUM':4, 'HIGH':2 };   /* r237: the words only (classic mosrOrcWord) */
 function mosrPie(items, slots, hit){
   if(!items.length) return mosrEmpty;
   const S = slots || {}, total = items.reduce((a,x) => a + x.n, 0), R = 42, C = 2*Math.PI*R, free = [1,2,3,4,5].filter(s => !items.some(x => S[x.k] === s));
@@ -5387,21 +5456,6 @@ function mosrRankGroups(groups, hit1, hit2){
     + (hit1 ? '<button type="button" class="rk-total mosr-hit"'+hit1(g)+' title="'+mosrTip(g)+'">'+tot+'</button>' : '<span class="rk-total">'+tot+'</span>')+'</header>'
     + mosrRank(g.items, g.n, true, hit2 ? x => hit2(g, x) : null) + '</section>'; }).join('') + '</div>';
 }
-/* the filters of one stage: a select per classification the stage does not draw, the list values taken from the period */
-function mosrStageBar(s, all){
-  const A = API(), tax = A.mosr().tax || {};
-  const uniq = L => [...new Set(L.filter(Boolean))];
-  const opts = {
-    st: [['Open','Open'],['Closed','Closed']], hz: [['yes','Yes'],['no','No']],
-    area: uniq((tax.dept || []).map(t => t.k).concat(all.flatMap(r => (r.dept_lv || []).map(p => p[0])))).map(v => [v, v]),
-    orc: uniq(all.flatMap(r => r.orc || [])).sort().map(v => [v, v]),
-    occ: uniq((tax.occ || []).map(t => t.k).concat(all.flatMap(r => (r.occ_lv || []).map(p => p[0])))).map(v => [v, v]),
-    base: mosrCount(all, r => r.base_group).map(x => [x.k, x.k]) };
-  const on = MOSR_STAGE_DIMS[s].some(d => BS[mfKey(s, d)]);
-  return '<div class="mosr-fbar">' + MOSR_STAGE_DIMS[s].map(d => { const cur = BS[mfKey(s, d)] || '', L = opts[d];
-      return sel(mfKey(s, d), [['','All']].concat(L.some(o => o[0] === cur) || !cur ? L : L.concat([[cur, cur]])), cur, MOSR_DIM_LABEL[d]); }).join('')
-    + (on ? '<button class="link-b" type="button" data-act="bmosrclr" data-s="'+s+'">Clear filters</button>' : '') + '</div>';
-}
 /* r229 (Eric 14/11/2026, "MOSR Chart.docx"): DEPARTMENT RESPONSIBLE at level 1 and level 2, ORC as a donut, OCCURRENCE
    CATEGORY at level 1 and one level-2 chart per level 1 that has a level 2 (Technical, Standard & Compliance, Human Factor,
    Contractor, Sub-contractor). Levels = the Coruson lists (Taxonomy Safety AMO); counts through M.mosrLevels / M.mosrOrc. */
@@ -5410,9 +5464,7 @@ function scrMosrCharts(){
   const w = lazyState('mosr', () => A.loadMosr(), () => A.mosr().loaded, 'MOSR');
   if(w) return w;
   const rows = mosrBaseRows();
-  /* r234: each stage counts its own filtered rows */
-  const R = { dept: mosrStageRows('dept', rows), orc: mosrStageRows('orc', rows), base: mosrStageRows('base', rows), occ: mosrStageRows('occ', rows) };
-  const dept = M.mosrLevels(R.dept, 'dept'), occ = M.mosrLevels(R.occ, 'occ'), orc = M.mosrOrc(R.orc);
+  const dept = M.mosrLevels(rows, 'dept'), occ = M.mosrLevels(rows, 'occ'), orc = M.mosrOrc(rows);
   const period = periodLabel() + (BS.mosrQ ? ' · Q'+BS.mosrQ : '');
   const only1 = (m, a) => m.only1[a] ? ' · '+m.only1[a]+' at level 1 only' : '';
   const any = L => L.some(x => x.n);
@@ -5421,31 +5473,30 @@ function scrMosrCharts(){
      step number, its question, its own bar colour and the count of reports classified; inside, level 1 comes first, then
      level 2. A level-2 chart with few values is a column chart; one with many takes the full width and flows into columns. */
   /* r232: the reports without a value are one click away */
-  const cls = (which, none) => (R[which].length - none)+' of '+R[which].length+' MOSR classified'+(none ? ' · <button class="link-b" type="button"'+mosrHit(which, 'none')+' title="List these MOSR">'+none+' without a value</button>' : '');
-  const stage = (no, colour, title, lead, key, body) => '<section class="sec mosr-stage"'+(colour ? ' style="--stage:var('+colour+')"' : '')+' aria-label="'+esc(title)+'">'
+  const cls = (which, none) => (rows.length - none)+' of '+rows.length+' MOSR classified'+(none ? ' · <button class="link-b" type="button"'+mosrHit(which, 'none')+' title="List these MOSR">'+none+' without a value</button>' : '');
+  const stage = (no, colour, title, lead, body) => '<section class="sec mosr-stage"'+(colour ? ' style="--stage:var('+colour+')"' : '')+' aria-label="'+esc(title)+'">'
     + '<div class="mosr-stage-head">'+(no ? '<span class="mosr-step" aria-hidden="true">'+no+'</span>' : '')
-    + '<div><h2>'+esc(title)+'</h2><p class="t-small dim">'+lead+'</p></div></div>' + mosrStageBar(key, rows) + body + '</section>';
+    + '<div><h2>'+esc(title)+'</h2><p class="t-small dim">'+lead+'</p></div></div>' + body + '</section>';
   const deptGroups = dept.lv1.filter(x => (dept.lv2[x.k] || []).length).map(x => ({ k:x.k, n:x.n, note:only1(dept, x.k), items:dept.lv2[x.k] }));
   const occCards = occ.lv1.map(x => x.k).filter(a => occ.parents.includes(a)).map(a => { const L = occ.lv2[a] || [], n = (occ.lv1.find(x => x.k === a) || { n:0 }).n, hit = x => mosrHit('occ', 'occ2', a, x.k);
     return { wide: L.length > 6, html: card('Level 2 · '+a, n+' report'+(n === 1 ? '' : 's')+only1(occ, a), !L.length ? mosrEmpty : L.length > 6 ? '<div class="rk-flow">'+mosrRank(L, Math.max(...L.map(v => v.n)), false, hit)+'</div>' : mosrColumns(L, hit)) }; });
   const small = occCards.filter(c => !c.wide), wide = occCards.filter(c => c.wide);
-  const baseItems = mosrFold(mosrCount(R.base, r => r.base_group), MOSR_BASE_MAX);
+  const baseItems = mosrFold(mosrCount(rows, r => r.base_group), MOSR_BASE_MAX);
   return '<section class="sec"><div class="od-row" style="--od-gap:12px;flex-wrap:wrap;align-items:center">'
     + sel('mosrQ', [['','All quarters'],['1','Q1'],['2','Q2'],['3','Q3'],['4','Q4']], BS.mosrQ, 'Quarter')
     + '<span class="t-small dim">'+esc(period)+' · '+rows.length+' MOSR by submitted date · classifications from tab EVALUATION on Coruson · a report with two values counts in both</span></div></section>'
-    + stage(1, '--mosr-1', 'Department responsible', 'Which area and unit the occurrence belongs to · '+cls('dept', dept.none), 'dept',
+    + stage(1, '--mosr-1', 'Department responsible', 'Which area and unit the occurrence belongs to · '+cls('dept', dept.none),
         card('Level 1 · Area', '', any(dept.lv1) ? mosrColumns(dept.lv1, x => mosrHit('dept', 'dept1', x.k)) : mosrEmpty)
         + card('Level 2 · Unit within each area', '', mosrRankGroups(deptGroups, g => mosrHit('dept', 'dept1', g.k), (g, x) => mosrHit('dept', 'dept2', g.k, x.k))))
-    + '<div class="mosr-pair">'
-    + stage(2, '--mosr-2', 'ORC', 'Occurrence Reached Criticality: how critical the occurrence is · '+cls('orc', orc.none), 'orc',
+    + stage(2, '--mosr-2', 'ORC', 'Occurrence Reached Criticality: how critical the occurrence is · '+cls('orc', orc.none),
         card('Reports per ORC level', 'Very low · Low · Medium · High', mosrPie(orc.list, MOSR_ORC_SLOT, x => mosrHit('orc', 'orc', x.k))))
-    + stage('', '', 'Reporting base', 'Where the report comes from · not a classification', 'base',
-        card('Reports per base', 'station code when the typed text carries one · blank not counted', mosrColumns(baseItems, x => x.other ? mosrHit('base', 'baseother') : mosrHit('base', 'base', x.k))))
-    + '</div>'
-    + stage(3, '--mosr-3', 'Occurrence category', 'What kind of occurrence it is · '+cls('occ', occ.none), 'occ',
+    + stage(3, '--mosr-3', 'Occurrence category', 'What kind of occurrence it is · '+cls('occ', occ.none),
         card('Level 1 · Category', '', any(occ.lv1) ? mosrColumns(occ.lv1, x => mosrHit('occ', 'occ1', x.k)) : mosrEmpty)
         + (small.length ? '<div class="mosr-stage-row">'+small.map(c => c.html).join('')+'</div>' : '')
-        + wide.map(c => c.html).join(''));
+        + wide.map(c => c.html).join(''))
+    /* r237 (Eric 30/11/2026): Reporting base → Reporting workplace, stage 4 */
+    + stage(4, '--mosr-4', 'Reporting workplace', 'Where the report comes from · typed on the form, not a classification',
+        card('Reports per workplace', 'station code when the typed text carries one · blank not counted', mosrColumns(baseItems, x => x.other ? mosrHit('base', 'baseother') : mosrHit('base', 'base', x.k))));
 }
 
 /* ==========================================================================
@@ -6768,7 +6819,8 @@ Object.assign(BETA_ACT, {
   bhirachecks: () => showHiraChecks(),
   bmosrorc: () => showMosrOrc(),
   bmosrlist: el => showMosrList(el.dataset),
-  bmosrclr: el => { MOSR_STAGE_DIMS[el.dataset.s].forEach(d => { BS[mfKey(el.dataset.s, d)] = ''; }); render(); },
+  bmosrsoon: () => showMosrOrc(true),
+  bmosrnocls: () => showMosrNoCls(),
   bhiraexp: el => hiraExport(el.dataset.k),
   bdoc: el => showDoc(el.dataset.id),
   bdoctab: el => showDoc(el.dataset.id, el.dataset.t),
@@ -6920,11 +6972,11 @@ function scrGuideNew(){
     + '<li><b>Safety › HIRA</b>: the AMO - HIRA records in the layout of VJC-MQA-F-118 Risk Register, one row per hazard (specific component) declared on the form. The tiles give the HIRA of the period, closed and open, the specific components, and the HIRA per <b>Category</b> on Coruson, in three tiles: FULLY EFFECTIVE, PARTIAL EFFECTIVE (with the Category MVOI 3MT) and NOT YET EFFECTIVE (with MVOI 6MT), each filled in the colour of its Effectiveness rating; a Category outside these gets its own tile. Select a tile to filter the register: HIRA shows the open ones, a Category tile shows its HIRA; select it again, or <b>Show all</b>, to clear. <b>Status</b> is one value per HIRA, graded on its latest due date. Initial and current risk rating are filled in the colour of their band on the AMO SMSM risk matrix (§9.4.3): Intolerable red, Tolerable orange, Acceptable green. The risk matrix counts the hazards per cell. Each preventive action sits under the hazard it belongs to on the Coruson form. <b>Effectiveness rating</b> is the Category of the report as Coruson writes it, one value per HIRA, filled in the colour of its group (MVOI 3MT as Partial effective, MVOI 6MT as Not yet effective). <b>Preventive control / recovery measures</b> lists the actions of the sections PREVENTIVE ACTION and MITIGATION ACTION of the form. Select a HIRA number for the full record (20 columns): every hazard with its controls, measures, department and dates, and the report summary. <b>Workflow stages, RFI and tasks of this report</b> under the record gives Form, Status, Owner and Org unit, the stages (stage, status, owner) and every RFI and task of the workflow with its owner, section, status and dates.</li>'
     + '<li><b>Safety › HIRA · Compliance checks</b>: the button on the register card counts the items below for the HIRA of the period; select it for the list, and a row for the record. (1) Initial risk rating that is not the cell of Severity × Likelihood on the form; the record marks the cell with the matrix code. (2) Missing data: Severity, Likelihood, Initial or Current risk rating, Date assessed, Due date, a preventive action, the Effectiveness rating. (3) Tolerable initial risk whose due date or completion is more than 30 days after Date assessed (AMO SMSM §9.5 d). (4) Intolerable initial risk with an action not completed. (5) Fully effective recorded less than 6 months, or Partial effective less than 3 months, after the last completed action (§9.7).</li>'
     + '<li><b>Safety › Additional mitigation</b>: the AMO - Additional Mitigation register, the same as Reports › All forms with that form chosen.</li>'
-    + '<li><b>Safety › MOSR report</b>: every MOSR by submitted date, with its classifications from Coruson. OSR forms carry no classifications; their counts are in Safety › OSR/MOSR status. <b>Occurrence category</b> gives level 1 and level 2 of the Coruson list; filter the register by status, occurrence category (level 1) and <b>Hazard</b> (Yes / No). The tile <b>KPI MOSR</b> counts the MOSR still open more than 15 days after their raised date. Select the tile for the list, with the days open and the days past the limit.</li>'
+    + '<li><b>Safety › MOSR report</b>: every MOSR by submitted date, with its classifications from Coruson. OSR forms carry no classifications; their counts are in Safety › OSR/MOSR status. <b>Occurrence category</b> gives level 1 and level 2 of the Coruson list; filter the register by status, occurrence category (level 1) and <b>Hazard</b>. <b>ORC</b> shows the level in words (VERY LOW, LOW, MEDIUM, HIGH), read from both ORC lists of Coruson. In column <b>Hazard?</b> a Yes carries the Hazard Log that names the MOSR number in its HAZARD SOURCE, as a link to Coruson; a Yes without one shows <b>No Hazard Log</b>. Tiles: <b>MOSR</b> is a donut of open and closed with the total in the middle; <b>Not classified</b> opens the MOSR without Occurrence Category, flagged when more than 3 days after the raised date; <b>Hazards</b> gives the MOSR with Hazard? = Yes, with and without a Hazard Log; <b>KPI MOSR · Overdue</b> counts the open MOSR past the target date (raised date + 15 days) and <b>KPI MOSR · On-going</b> the open MOSR whose target date is within 3 days. Select a count for its list.</li>'
     + '<li><b>Safety › SPI</b>: one card per safety performance indicator, monthly rate against the SPT. A card at a trigger level states the action AMO SMSM §10.6 requires: Level 1 close monitoring and trend analysis; Level 2 investigation into potential root causes; Level 3 immediate risk assessment, with the Accountable Manager informed immediately.</li>'
     + '<li><b>Analytics › KPI charts</b>: summary tiles, Closure by quarter, KPI 2, KPI 7 and KPI QC. Select a tile or a count for the reports behind it; closing a detail returns to that list.</li>'
     + '<li><b>Safety › OSR/MOSR status</b>: OSR and MOSR closed, open and total for each MSAG group on Coruson. It counts all the data of these groups and ignores the Year and Month filter, so its figures differ from Safety › MOSR report.</li>'
-    + '<li><b>Safety › MOSR charts</b>: form MOSR by submitted date, from the classifications of tab EVALUATION on Coruson. The charts sit in stages, one per classification step, each with its own colour: <b>1 Department responsible</b> (level 1 area, then level 2 unit within each area), <b>2 ORC</b> (donut), <b>3 Occurrence category</b> (level 1, then one level-2 chart for each level 1 that has a level 2: Technical, Standard &amp; Compliance, Human Factor, Contractor, Sub-contractor); <b>Reporting base</b> stands beside ORC. Level 2 of the departments is one panel per area, largest first: the area, its reports, then its units ranked with their count and their share of the area (the bar). A level 2 with many values is a ranked list in the same form. Each stage states how many reports of the period carry that classification. Year and month come from the filter bar, the quarter is chosen in the tab. A report with two values counts in both; the caption states the reports without each classification — select <b>without a value</b> for their list — and a card states the reports recorded at level 1 only. Each stage has its own filters (Status, Hazard and the classifications it does not draw), which apply to that stage only; select a column, a bar, a donut slice or an area total to list the MOSR it counts.</li>'
+    + '<li><b>Safety › MOSR charts</b>: form MOSR by submitted date, from the classifications of tab EVALUATION on Coruson. The charts sit in stages, one per classification step, each with its own colour: <b>1 Department responsible</b> (level 1 area, then level 2 unit within each area), <b>2 ORC</b> (donut), <b>3 Occurrence category</b> (level 1, then one level-2 chart for each level 1 that has a level 2: Technical, Standard &amp; Compliance, Human Factor, Contractor, Sub-contractor); <b>4 Reporting workplace</b> (the workplace typed on the form). Level 2 of the departments is one panel per area, largest first: the area, its reports, then its units ranked with their count and their share of the area (the bar). A level 2 with many values is a ranked list in the same form. Each stage states how many reports of the period carry that classification. Year and month come from the filter bar, the quarter is chosen in the tab. A report with two values counts in both; the caption states the reports without each classification — select <b>without a value</b> for their list — and a card states the reports recorded at level 1 only. Select a column, a bar, a donut slice or an area total to list the MOSR it counts.</li>'
     + '<li><b>Analytics › Event/IR report status</b>: EIS and F-088 completeness on Coruson; the tiles count the reports complete on each check, the table shows workflow, linked reports, final report and status per report.</li>'
     + '<li><b>Audit Plan</b>: audits are split into <b>Scheduled</b> (the annual plan, MNT numbers) and <b>Unscheduled</b> (RSP Random Surveillance and SSP Specified Surveillance, raised as required). Plan progress and <b>Delayed</b> count scheduled audits only; unscheduled ones have their own tile, their own grid on the timeline and a <b>Programme</b> filter and column. The <b>Rescheduled</b> tile counts scheduled audits whose dates were changed on Coruson and opens their list with the reschedule reason; it turns red while any of them is not yet performed. On the timeline a rescheduled audit has an amber outer ring, and the schedule list shows a <b>Rescheduled</b> tag. Coruson reporting keeps only the current dates, so the original month is not shown. KPI tiles, a location × month view (one dot per audit, inspection or surveillance in its scheduled month; filter by type or show only upcoming / with overdue findings), and a schedule list. Select a dot or a row for its workflow stages and findings. A solid blue ring is an audit in status <b>Schedule Confirmed</b>; it counts as planned and open, like Scheduled. <b>Workflow stages</b>: for the QA AMO audits in the selected period, how many stages of each name are in each Galileo status; select an InProgress or PendingSignOff count for the audits concerned.</li>'
     + '<li><b>Library › Documents</b>: browse by document type; the document number opens copyholders (on time, late, overdue) and the workflow.</li></ul>')

@@ -2536,7 +2536,7 @@ const QA_AMO_AUDITORS = new Set([
   'Nguyen Son Hai',
 ]);
 
-const APP_REV = '2026.11.21-r236';
+const APP_REV = '2026.11.30-r237';
 // Màu mặc định Chart.js đọc được trên CẢ dark lẫn light (mặc định #666 quá tối trên dark)
 if (window.Chart) {
   Chart.defaults.color = '#8B949E';
@@ -10054,7 +10054,15 @@ async function loadOsr(){
 // Nguồn: Short summary + Base = field form · Report summary = dwanalytics_report.summary (valid_to null: bảng giữ mọi
 // version, không lọc thì ~30 MB; HTML bị encode 2 lần) · Report owner = owner_id tra User Group rồi user · còn lại =
 // dwanalytics_report_classification_field. Phân loại mới có từ 2026 (2025: 1/348 report).
-const MOSR_CLS = {'DEPARTMENT RESPONSIBLE':'dept','ORC - Occurrence Reached Criticality':'orc','HAZARD?':'hazard','HAZARD TYPE':'hazard_type','OCCURRENCE CATEGORY':'occ_raw'};
+// [r237] ORC nằm ở HAI list (probe 30/11/2026): 'ORC - Occurrence Reached Criticality' ghi '1 - VERY LOW' … '4 - HIGH'
+// (3.000+ dòng toàn hệ thống), 'AMO - ORC (Occurrence Reach Criticality)' ghi 'VERY LOW' … 'HIGH' (467 dòng). Đọc cả hai,
+// bỏ tiền tố số ('1 - ', '1: ') và chỉ giữ chữ (Eric 30/11/2026).
+const MOSR_CLS = {'DEPARTMENT RESPONSIBLE':'dept','ORC - Occurrence Reached Criticality':'orc','AMO - ORC (Occurrence Reach Criticality)':'orc','HAZARD?':'hazard','HAZARD TYPE':'hazard_type','OCCURRENCE CATEGORY':'occ_raw'};
+const mosrOrcWord = v => String(v||'').replace(/^\s*\d+\s*[:\-–]\s*/,'').trim().toUpperCase();
+// [r237] Hazard Log của một MOSR (Eric 30/11/2026). Form 'AMO - HAZARD LOG' ghi nguồn ở ô nhập tay HAZARD SOURCE
+// ('VJC-MOSR-0014 (MQA report)', 'MOSR-0020 (Base report)'; probe 30/11: 29 Hazard Log). CHỈ nối khi ô đó ghi rõ số MOSR.
+const MOSR_HL_TITLE = 'AMO - HAZARD LOG';
+const mosrNoKey = t => { const m=String(t||'').match(/MOSR-0*(\d+)/i); return m?m[1]:null; };
 // Base là ô nhập tay (64 cách ghi: 'SGN LMD', 'LMD-SGN', 'sgn'…): biểu đồ gộp theo mã trạm nếu có, bảng giữ nguyên chữ gốc.
 const MOSR_STATIONS = /\b(SGN|HAN|DAD|PQC|VCA|VTE|CXR|HPH|DLI|ICN)\b/;
 const mosrBaseGroup = t => { const s=String(t||'').trim().toUpperCase(); const m=s.match(MOSR_STATIONS); return m?m[1]:s; };
@@ -10088,14 +10096,30 @@ function mosrLevels(items){
   return {tax, of};
 }
 async function loadMosr(){
-  const [raw,fields,sums,items,groups,users]=await Promise.all([
+  const [raw,fields,sums,items,groups,users,hlRaw,hlSrc,lnk,hlKeyCur,hlKeyOld]=await Promise.all([
     fetchAll(G_URL+'dwreporting_report_summary?$select=report_id,report_number,report_status,owner_id,form_name,submitted_date,raised_date,modified_date&$filter='+encodeURIComponent("valid_to eq null and report_title eq 'MOSR'"), true),
     fetchAll(G_URL+'dwanalytics_report_form_section_field?$select=report_id,field_name,text_value&$filter='+encodeURIComponent("report_title eq 'MOSR' and (startswith(field_name,'SHORT SUMMARY') or startswith(field_name,'BASE'))"), true),
     fetchAll(G_URL+'dwanalytics_report?$select=id,report_id,summary&$filter='+encodeURIComponent("form_name eq 'MOSR' and summary ne null and valid_to eq null and length(summary) lt 30000"), true),
     fetchAll(G_URL+'dwanalytics_lists?$select=list_name,list_item_id,list_item_name,list_item_parent_id,list_item_status&$filter='+encodeURIComponent("list_name eq 'OCCURRENCE CATEGORY' or list_name eq 'DEPARTMENT RESPONSIBLE'"), true),
     fetchAll(G_URL+'dwanalytics_user_group?$select=group_id,name,is_archived', true),
-    fetchAll(G_URL+'dwreporting_users?$select=user_id,full_name', true)
+    fetchAll(G_URL+'dwreporting_users?$select=user_id,full_name', true),
+    fetchAll(G_URL+'dwreporting_report_summary?$select=report_id,report_number,modified_date&$filter='+encodeURIComponent("valid_to eq null and report_title eq '"+MOSR_HL_TITLE+"'"), true),
+    fetchAll(G_URL+'dwanalytics_report_form_section_field?$select=report_id,text_value&$filter='+encodeURIComponent("report_title eq '"+MOSR_HL_TITLE+"' and field_name eq 'HAZARD SOURCE'"), true),
+    // [r237] Linked Reports (Coruson: MOSR › Evaluation › Linked Reports). Bảng fact lặp mỗi cặp nhiều dòng (17.915 dòng = 1.034 cặp,
+    // đo 01/12/2026); linked_to_key là report_key của report đích, có thể là key của bản CŨ nên phải tra cả bảng historical.
+    fetchAll(G_URL+'dwanalytics_report_fact_other_reports?$select=report_id,linked_to_key&$filter='+encodeURIComponent("title eq 'MOSR' and linked_to_key gt 0"), true),
+    fetchAll(G_URL+'dwanalytics_report_fact_other_reports?$select=report_id,report_key&$filter='+encodeURIComponent("title eq '"+MOSR_HL_TITLE+"'"), true),
+    fetchAll(G_URL+'dwanalytics_report_fact_historical_other_reports?$select=report_id,report_key&$filter='+encodeURIComponent("title eq '"+MOSR_HL_TITLE+"'"), true)
   ]);
+  // [r237] số MOSR (không số 0 đầu) -> các Hazard Log ghi số đó trong HAZARD SOURCE
+  const hlNo={}, hlBy={}; hlRaw.forEach(h=>{ if(h.report_id && (h.report_number||'').trim()) hlNo[h.report_id]=h.report_number; });
+  hlSrc.forEach(f=>{ if(!hlNo[f.report_id] || !f.text_value) return;
+    (String(f.text_value).match(/MOSR-0*\d+/gi)||[]).forEach(t=>{ const k=mosrNoKey(t), L=(hlBy[k] ||= []);
+      if(!L.some(x=>x.id===f.report_id)) L.push({id:f.report_id, number:hlNo[f.report_id]}); }); });
+  // [r237] nguồn chính: Linked Reports. report_id MOSR -> các Hazard Log được link (HAZARD SOURCE ở trên chỉ là nguồn phụ, gộp chung).
+  const hlKey={}, hlLink={}; hlKeyCur.concat(hlKeyOld).forEach(k=>{ if(hlNo[k.report_id]) hlKey[k.report_key]=k.report_id; });
+  lnk.forEach(l=>{ const id=hlKey[l.linked_to_key]; if(!id) return; const L=(hlLink[l.report_id] ||= []);
+    if(!L.some(x=>x.id===id)) L.push({id, number:hlNo[id]}); });
   const msagIds=new Set(groups.filter(isMsagGroup).map(g=>g.group_id));   // [r224] same rule as loadSafety
   // Classifications: ORC / HAZARD có ở cả OSR nên quét theo list_name là toàn hệ thống. Lấy theo report_id, chỉ report từ 2026
   // (trước đó chưa phân loại), mỗi lô 15 id như loadCapa (lô 40 bị Galileo trả 400).
@@ -10121,12 +10145,14 @@ async function loadMosr(){
   });
   const out={};
   Object.values(m).forEach(r=>{ out[r.report_id]={report_id:r.report_id, report_number:r.report_number, report_status:r.report_status, submitted_date:r.submitted_date, raised_date:r.raised_date||null,
-    owner:ownerName[r.owner_id]||'', owner_id:r.owner_id||null, msag:msagIds.has(r.owner_id) && safetyFormKind(r.form_name)==='MOSR', short:'', summary:'', base:'', base_group:'', dept:[], orc:[], hazard:[], hazard_type:[], occ:[], occ_raw:[], dept_lv:[], occ_lv:[]}; });
+    owner:ownerName[r.owner_id]||'', owner_id:r.owner_id||null, msag:msagIds.has(r.owner_id) && safetyFormKind(r.form_name)==='MOSR', short:'', summary:'', base:'', base_group:'', dept:[], orc:[], hazard:[], hazard_type:[], occ:[], occ_raw:[], dept_lv:[], occ_lv:[],
+    hazard_log:(hlLink[r.report_id]||[]).concat((hlBy[mosrNoKey(r.report_number)]||[]).filter(x=>!(hlLink[r.report_id]||[]).some(y=>y.id===x.id))).sort((a,b)=>String(a.number).localeCompare(String(b.number),undefined,{numeric:true}))}; });
   fields.forEach(f=>{ const o=out[f.report_id]; if(!o || !f.text_value) return;
     if(f.field_name.startsWith('BASE')){ o.base=f.text_value.trim(); o.base_group=mosrBaseGroup(f.text_value); } else o.short=f.text_value.trim(); });
   sums.forEach(x=>{ if(out[x.report_id]) out[x.report_id].summary=mosrPlain(x.summary); });
   cls.forEach(c=>{ const o=out[c.report_id], k=MOSR_CLS[c.list_name]; if(!o || !k || !c.value_text) return;
-    if(!o[k].includes(c.value_text)) o[k].push(c.value_text);
+    const v=k==='orc' ? mosrOrcWord(c.value_text) : c.value_text;
+    if(!o[k].includes(v)) o[k].push(v);
     if(k==='occ_raw'){ const g=occGroup(c.value_id); if(g && !o.occ.includes(g)) o.occ.push(g); }
     // [r229] level 1 / level 2 of the value, once per report ([lv1, lv2]; lv2 '' = selected at level 1)
     const tk=MOSR_TREES[c.list_name]; if(tk){ const p=lv.of(c.list_name, c.value_id, c.value_text), L=o[tk+'_lv'];
